@@ -361,12 +361,14 @@ class FakeMqttBridge:
         self.online_state: dict[str, bool] = {}
         self.published: list[tuple[str, dict[str, Any]]] = []
         self.cleared: list[str] = []
+        self.state_publishes = 0
 
     def announce(self, device_id: str, info: dict[str, Any]) -> None:
         self.announces[device_id] = info
 
     def state(self, device_id: str, values: dict[str, Any]) -> None:
         self.states[device_id] = values
+        self.state_publishes += 1
 
     def online(self, device_id: str, online: bool) -> None:
         self.online_state[device_id] = online
@@ -442,6 +444,19 @@ class BridgeControlTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(bridge.published[-1][1]["status"], "error")
             await svc.stop()
+
+    async def test_bridge_heartbeat_republishes_state(self) -> None:
+        svc = Wifi2Mqtt(parse_config({"devices": []}))
+        bridge = FakeMqttBridge()
+        svc.bridge = bridge
+        with patch("wifi2mqtt.service.BRIDGE_HEARTBEAT_S", 0.02):
+            task = asyncio.create_task(svc._heartbeat_loop())
+            await asyncio.sleep(0.07)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertGreaterEqual(bridge.state_publishes, 2)
+        self.assertEqual(bridge.states[BRIDGE_ID]["bridge_type"], "wifi2mqtt")
 
 
 class MiioTests(unittest.IsolatedAsyncioTestCase):

@@ -16,6 +16,9 @@ from .scan import scan_network
 
 log = logging.getLogger("wifi2mqtt")
 
+# HAE presence TTL is often 15–60 s; refresh the bridge state well inside it.
+BRIDGE_HEARTBEAT_S = 10.0
+
 
 class DeviceRunner:
     """Connect/poll/command loop for one device, serialized in one task."""
@@ -135,6 +138,7 @@ class Wifi2Mqtt:
         self.runners: dict[str, DeviceRunner] = {}
         self.tasks: dict[str, asyncio.Task[None]] = {}
         self._bridge_tasks: set[asyncio.Task[None]] = set()
+        self._heartbeat_task: asyncio.Task[None] | None = None
 
     def _bridge_announce(self) -> dict[str, Any]:
         return {
@@ -286,6 +290,13 @@ class Wifi2Mqtt:
             log.info("device %s removed", device_id)
         return existed
 
+    async def _heartbeat_loop(self) -> None:
+        while True:
+            await asyncio.sleep(BRIDGE_HEARTBEAT_S)
+            if self.bridge is not None:
+                self._publish_bridge_state()
+                self.bridge.online(BRIDGE_ID, True)
+
     async def start(self) -> None:
         self.loop = asyncio.get_running_loop()
         self.bridge = MqttBridge(
@@ -298,6 +309,9 @@ class Wifi2Mqtt:
         self.bridge.announce(BRIDGE_ID, self._bridge_announce())
         self._publish_bridge_state()
         self.bridge.online(BRIDGE_ID, True)
+        self._heartbeat_task = asyncio.create_task(
+            self._heartbeat_loop(), name="wifi2mqtt-heartbeat"
+        )
         for dev_cfg in self.cfg.devices:
             dev_id = str(dev_cfg["id"])
             try:
@@ -306,6 +320,10 @@ class Wifi2Mqtt:
                 log.error("device %s: %s", dev_id, exc)
 
     async def stop(self) -> None:
+        if self._heartbeat_task is not None:
+            self._heartbeat_task.cancel()
+            await asyncio.gather(self._heartbeat_task, return_exceptions=True)
+            self._heartbeat_task = None
         for task in list(self._bridge_tasks):
             task.cancel()
         if self._bridge_tasks:

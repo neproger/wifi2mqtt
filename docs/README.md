@@ -135,7 +135,8 @@ local_key, пароль) идут из UI HAE до wifi2mqtt по loopback MQTT 
   `config.example.yaml`.
 - **Жизненный цикл**:
   - MQTT-клиент paho с переподключением (1…30 с), QoS 1, retained announce/
-    state/online;
+    state/online; координатор `wifi2mqtt` каждые 10 с переопубликовывает
+    state (heartbeat), чтобы HAE не помечал мост offline по TTL;
   - отдельная asyncio-задача на устройство; подключение/опрос/команды
     сериализованы, чтобы не дёргать устройство параллельно;
   - таймаут на connect/read/write (`timeout_s`, по умолчанию 10 с);
