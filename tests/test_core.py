@@ -422,6 +422,13 @@ class BridgeControlTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bridge.announces["test-plug-1"]["meta"]["bridge"], "wifi2mqtt")
 
             await svc._handle_bridge_request(
+                "rename",
+                {"id": "req-r", "device_id": "test-plug-1", "name": "Новое имя"},
+            )
+            self.assertEqual(bridge.published[-1][1]["status"], "ok")
+            self.assertEqual(load_config(path).devices[0]["name"], "Новое имя")
+
+            await svc._handle_bridge_request(
                 "remove", {"id": "req-2", "device_id": "test-plug-1"}
             )
             self.assertEqual(bridge.published[-1][0], "wifi2mqtt/bridge/response/remove")

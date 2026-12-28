@@ -234,6 +234,17 @@ class Wifi2Mqtt:
                     request_id,
                     {"status": "ok", "device_id": device_id, "removed": removed},
                 )
+            elif action == "rename":
+                device_id = payload.get("device_id")
+                name = payload.get("name")
+                if not isinstance(device_id, str) or not device_id:
+                    raise ConfigError("device_id is required")
+                if not isinstance(name, str) or not (1 <= len(name.strip()) <= 64):
+                    raise ConfigError("name must be 1..64 characters")
+                await self._rename_device(device_id, name.strip())
+                self._bridge_response(
+                    action, request_id, {"status": "ok", "device_id": device_id}
+                )
             else:
                 raise ConfigError(f"unknown bridge action '{action}'")
         except Exception as exc:
@@ -266,6 +277,24 @@ class Wifi2Mqtt:
         self._publish_bridge_state()
         log.info("device %s added", dev_id)
         return dev_id
+
+    async def _rename_device(self, device_id: str, name: str) -> None:
+        if device_id == BRIDGE_ID:
+            raise ConfigError(f"id '{BRIDGE_ID}' is reserved for the bridge")
+        dev_cfg = next(
+            (d for d in self.cfg.devices if str(d.get("id")) == device_id), None
+        )
+        if dev_cfg is None:
+            raise ConfigError(f"device '{device_id}' not found")
+        old_name = dev_cfg.get("name")
+        dev_cfg["name"] = name
+        try:
+            if self.config_path:
+                save_config(self.config_path, self.cfg)
+        except Exception:
+            dev_cfg["name"] = old_name
+            raise
+        log.info("device %s renamed to %s", device_id, name)
 
     async def _remove_device(self, device_id: str) -> bool:
         if device_id == BRIDGE_ID:
