@@ -8,10 +8,6 @@ from typing import Any
 from .base import Adapter, AdapterError, announce_info, channel, clean_number
 
 
-def _make_channel(name: str, direction: str, ctype: str, label: str) -> dict[str, Any]:
-    return channel(name, direction, ctype, label)
-
-
 class MiioAdapter(Adapter):
     name = "miio"
 
@@ -84,16 +80,16 @@ class MiioAdapter(Adapter):
 
         if driver in ("plug", "powerstrip"):
             self._kind = "switch"
-            channels.append(_make_channel("state", "rw", "b", "Питание"))
+            channels.append(channel("state", "rw", "b", "Питание"))
             if driver == "plug":
                 if has_attr("usb_power"):
-                    channels.append(_make_channel("usb", "rw", "b", "USB"))
+                    channels.append(channel("usb", "rw", "b", "USB"))
                 if has_attr("load_power"):
-                    channels.append(_make_channel("load_power", "r", "i", "Мощность, Вт"))
+                    channels.append(channel("load_power", "r", "i", "Мощность, Вт"))
                 if has_attr("temperature"):
-                    channels.append(_make_channel("temperature", "r", "i", "Температура, °C"))
+                    channels.append(channel("temperature", "r", "i", "Температура, °C"))
                 if has_attr("led"):
-                    channels.append(_make_channel("led", "rw", "b", "Индикатор"))
+                    channels.append(channel("led", "rw", "b", "Индикатор"))
             else:
                 for name, label in (
                     ("load_power", "Мощность, Вт"),
@@ -104,21 +100,21 @@ class MiioAdapter(Adapter):
                     ("power_price", "Цена кВт·ч"),
                 ):
                     if has_attr(name):
-                        channels.append(_make_channel(name, "r", "i", label))
+                        channels.append(channel(name, "r", "i", label))
                 if has_attr("led"):
-                    channels.append(_make_channel("led", "rw", "b", "Индикатор"))
+                    channels.append(channel("led", "rw", "b", "Индикатор"))
             self._channels = channels
             return
 
         self._kind = "light"
-        channels.append(_make_channel("state", "rw", "b", "Включено"))
+        channels.append(channel("state", "rw", "b", "Включено"))
         if hasattr(status, "brightness"):
-            channels.append(_make_channel("brightness", "rw", "i", "Яркость"))
+            channels.append(channel("brightness", "rw", "i", "Яркость"))
         if driver in ("philips", "philips_bulb"):
             if hasattr(status, "color_temperature"):
-                channels.append(_make_channel("color_temp", "rw", "i", "Цветовая температура"))
+                channels.append(channel("color_temp", "rw", "i", "Цветовая температура"))
         elif driver not in ("philips_white", "philips_white_bulb") and hasattr(status, "color_temp"):
-            channels.append(_make_channel("color_temp", "rw", "i", "Цветовая температура"))
+            channels.append(channel("color_temp", "rw", "i", "Цветовая температура"))
         self._channels = channels
 
     def announce(self) -> dict[str, Any]:

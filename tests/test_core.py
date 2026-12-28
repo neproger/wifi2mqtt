@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import sys
 import tempfile
@@ -165,7 +166,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         }
         adapter = FakeAdapter(cfg)
         bridge = FakeBridge()
-        runner = DeviceRunner(cfg, adapter, bridge, __import__("logging").getLogger("test"))
+        runner = DeviceRunner(cfg, adapter, bridge, logging.getLogger("test"))
         task = asyncio.create_task(runner.run())
         await asyncio.wait_for(bridge.state_event.wait(), 1)
         self.assertIn("dev1", bridge.announces)
@@ -188,16 +189,15 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         cfg = {"id": "dev1", "name": "Dev 1", "poll_interval_s": 0.05, "timeout_s": 0.5}
         adapter = FakeAdapter(cfg)
         bridge = FakeBridge()
-        runner = DeviceRunner(cfg, adapter, bridge, __import__("logging").getLogger("test"))
+        runner = DeviceRunner(cfg, adapter, bridge, logging.getLogger("test"))
         task = asyncio.create_task(runner.run())
         await asyncio.wait_for(bridge.state_event.wait(), 1)
 
-        class BadWrite(FakeAdapter):
-            async def write(self, values: dict[str, Any]) -> None:
-                raise AdapterError("bad channel")
+        async def bad_write(values: dict[str, Any]) -> None:
+            raise AdapterError("bad channel")
 
         # swap write to fail; reading still keeps the device online
-        adapter.write = BadWrite.write.__get__(adapter, FakeAdapter)  # type: ignore[method-assign]
+        adapter.write = bad_write  # type: ignore[method-assign]
         bridge.state_event.clear()
         runner.submit({"bogus": 1})
         await asyncio.wait_for(bridge.state_event.wait(), 1)
@@ -219,7 +219,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
         adapter.read = flaky_read  # type: ignore[method-assign]
         bridge = FakeBridge()
-        runner = DeviceRunner(cfg, adapter, bridge, __import__("logging").getLogger("test"))
+        runner = DeviceRunner(cfg, adapter, bridge, logging.getLogger("test"))
         task = asyncio.create_task(runner.run())
         await asyncio.wait_for(bridge.state_event.wait(), 1)
         for _ in range(50):

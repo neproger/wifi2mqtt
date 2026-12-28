@@ -68,7 +68,6 @@ class BroadlinkAdapter(Adapter):
         except Exception as exc:
             raise AdapterError(f"broadlink connect failed: {exc}") from exc
         self._dev = dev
-        self._kind = "switch" if hasattr(dev, "set_power") or hasattr(dev, "send_data") else "sensor"
 
         if hasattr(dev, "send_data"):
             self._mode = "remote"
