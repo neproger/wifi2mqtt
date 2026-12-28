@@ -10,19 +10,36 @@
 
 ## Статус
 
-На 2026-12-28 заложен репозиторий и зафиксирована архитектура в
-[`docs/README.md`](docs/README.md). Python 3.14.4 и отдельный venv
-`~/wifi2mqtt-venv` уже подготовлены на MI8. Код сервиса и первый адаптер —
-следующий этап.
+На 2026-12-28 реализованы базовый сервис (конфиг, MQTT, per-device воркеры,
+retry/offline, graceful stop) и адаптеры:
+
+- `kasa` (TP-Link Kasa/Tapo, `python-kasa`);
+- `miio` (Xiaomi miIO: plug/powerstrip/yeelight/philips, `python-miio`);
+- `broadlink` (SP/MP1/BG1-реле и RM-пульты с командами, `python-broadlink`);
+- `tuya` (Tuya local по маппингу DP, `tinytuya`).
+
+HAE-контракт по MQTT изменений не потребовал. Python 3.14.4 и отдельный venv
+`~/wifi2mqtt-venv` уже подготовлены на MI8. Реальные устройства ещё не
+проверялись.
 
 ## Структура
 
 ```
 wifi2mqtt/
-  docs/            архитектура, контракт MQTT/HAE, план адаптеров
-  wifi2mqtt/       Python-пакет сервиса
+  docs/            архитектура, контракт MQTT/HAE, адаптеры, эксплуатация
+  wifi2mqtt/       Python-пакет сервиса (config, mqtt, service, adapters/)
+  tests/           unit-тесты (unittest)
   config.example.yaml
   pyproject.toml
+```
+
+## Запуск
+
+```bash
+python -m pip install -e '.[all]'   # или нужный extra: .[kasa] ...
+cp config.example.yaml config.yaml  # chmod 600, заполнить устройства
+python -m wifi2mqtt --config config.yaml
+python -m unittest discover -s tests -v
 ```
 
 ## Принципы

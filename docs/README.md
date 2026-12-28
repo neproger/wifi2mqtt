@@ -1,7 +1,7 @@
-# wifi2mqtt — архитектура и договорённости
+# wifi2mqtt — архитектура, адаптеры и эксплуатация
 
-Состояние на **2026-12-28**. Это исходная договорённость перед реализацией;
-код сервиса начнём после фиксации контракта и выбора первого устройства.
+Состояние на **2026-12-28**: реализован базовый сервис и первые адаптеры
+`kasa`, `miio`, `broadlink`, `tuya`; HAE-контракт по MQTT не менялся.
 
 ## 1. Цель
 
@@ -29,7 +29,7 @@ hae-core (source: mqtt) → устройства, сценарии, дашбор
 - работать со сценариями, дашбордом и MCP без знания о бренде.
 
 **wifi2mqtt** отвечает только за:
-1. настройки устройств (IP, тип/адаптер, ключи/токены, интервал опроса);
+1. настройки устройств (IP, адаптер, ключи/токены, интервал опроса);
 2. локальное подключение к устройству и опрос/подписку;
 3. преобразование состояния в HAE-каналы и публикацию в MQTT;
 4. приём `set`-команд из MQTT и отправку их устройству;
@@ -66,75 +66,133 @@ MQTT-брокер HAE слушает `127.0.0.1:1883`. Сервис работа
 ```
 
 Топики:
-- `hae/devices/<id>/state` — JSON-объект состояния (мержится HAE по ключам);
+- `hae/devices/<id>/announce` — retained JSON выше;
+- `hae/devices/<id>/state` — retained JSON-объект состояния (HAE мержит по
+  ключам);
 - `hae/devices/<id>/set` — HAE публикует сюда `{канал: значение}`;
-- `hae/devices/<id>/online` — `online` / `offline` (JSON `{"state": ...}`
-  также поддерживается HAE);
-- `hae/devices/<id>/announce` — retained JSON выше.
+- `hae/devices/<id>/online` — retained `online` / `offline`.
 
 Правила:
-- `id` стабильный, не начинается с `esp32-`, лучше с префиксом бренда/модели
-  (`kasa-...`, `tuya-...`);
-- каналы: `name`, `dir` (`r`/`w`/`rw`), `type` (`b`/`i`), `label`;
-- при `raw: true` HAE отправляет в `set` скаляр как текст, иначе JSON-объект;
+- `id` стабильный, `[A-Za-z0-9_.-]{1,64}`, не начинается с `esp32-`, лучше с
+  префиксом бренда (`kasa-...`, `tuya-...`);
+- каналы HAE — только `b` (bool) и `i` (int/число); строковые/enum-свойства
+  адаптеры пока не публикуют;
+- `raw` всегда `false`: команды идут JSON-объектом;
 - секреты в announce/state никогда не попадают.
+
+Сервис кэширует announce/state/online и переопубликовывает их после
+переподключения к MQTT. При недоступности устройства публикуется `offline`,
+при восстановлении — `online` и актуальное состояние.
 
 ## 4. Сервис и рантайм
 
-- **Python**: глобально на MI8 уже установлен `Python 3.14.4`, `pip 25.1.1`.
+- **Python**: глобально на MI8 установлен `Python 3.14.4`, `pip 25.1.1`.
 - **Отдельный venv**: `~/wifi2mqtt-venv` на MI8 (создан; базово стоят
-  `paho-mqtt 2.2.0`, `PyYAML 6.0.5`). Протокольные библиотеки ставим в этот
-  venv по мере добавления адаптеров; системный Python остаётся чистым.
-- **Конфиг**: `config.yaml` рядом с сервисом/в `data/` (chmod 600, в `.gitignore`),
+  `paho-mqtt 2.2.0`, `PyYAML 6.0.5`). Протокольные библиотеки ставятся в этот
+  venv по мере добавления адаптеров:
+  - `pip install -e '.[kasa]'` / `.[miio]` / `.[broadlink]` / `.[tuya]` / `.[all]`
+    (или вручную `python-kasa==0.13.0`, `python-miio==0.5.12`,
+    `python-broadlink==1.0.6`, `tinytuya==1.22.0`);
+  - системный Python остаётся чистым.
+- **Запуск**: `~/wifi2mqtt-venv/bin/python -m wifi2mqtt --config config.yaml`;
+  проверка конфига — `--check-config`.
+- **Конфиг**: `config.yaml` рядом с сервисом (chmod 600, в `.gitignore`),
   пример — `config.example.yaml`.
 - **Жизненный цикл**:
-  - MQTT-клиент с переподключением;
-  - отдельная asyncio-задача на устройство (опрос или push-слушатель);
-  - интервал опроса per-adapter (например, Kasa 5 с), timeout, backoff;
-  - после команды — немедленный refresh состояния, не ждать следующего poll;
-  - `offline` при недоступности, `online` после успешного ответа;
-  - корректное завершение по SIGTERM (process-compose);
-  - логи в stdout/файл без паролей/токенов.
+  - MQTT-клиент paho с переподключением (1…30 с), QoS 1, retained announce/
+    state/online;
+  - отдельная asyncio-задача на устройство; подключение/опрос/команды
+    сериализованы, чтобы не дёргать устройство параллельно;
+  - таймаут на connect/read/write (`timeout_s`, по умолчанию 10 с);
+  - ошибка чтения → `offline`, закрытие клиента, backoff 1…30 с, затем
+    повторный connect и announce;
+  - ошибка команды (например, неверный канал) логируется, устройство остаётся
+    online;
+  - после команды состояние перечитывается сразу, не ждём poll;
+  - корректное завершение по SIGTERM/SIGINT: `offline` и disconnect;
+  - логи в stdout без паролей/токенов.
 - **Развёртывание**: позже добавим отдельный процесс `wifi2mqtt` в
-  `deploy/process-compose.yaml` (запуск через `~/wifi2mqtt-venv/bin/python -m
-  wifi2mqtt`), лог в `data/wifi2mqtt.log`. Пока сервис не поднимаем.
+  `deploy/process-compose.yaml` HAE (запуск через
+  `~/wifi2mqtt-venv/bin/python -m wifi2mqtt --config ...`, лог в
+  `data/wifi2mqtt.log`). Сейчас сервис на MI8 не запускается.
 
-## 5. Адаптеры и приоритеты
+## 5. Адаптеры
 
-Берём подход Home Assistant, но только его протокольные библиотеки и модель
-«один poll на устройство → нормализация → сущности»:
+| Адаптер | Библиотека | Что поддержано | Ограничения |
+|---|---|---|---|
+| `kasa` | `python-kasa` 0.13 | Kasa/Tapo: все `Switch`/`Number`/numeric `Sensor`/`BinarySensor` features автоматически (`state`, `brightness`, `color_temp`, мощность и т.п.) | `Choice`/`Action` и строковые сенсоры не публикуются; новые Tapo/Kasa требуют TP-Link cloud-креды и Third-Party Compatibility |
+| `miio` | `python-miio` 0.5.12 | драйверы `plug` (ChuangmiPlug), `powerstrip`, `yeelight`, `philips_bulb`, `philips_white_bulb` | остальные классы miio (пылесосы, кондиционеры, IR и т.п.) — добавлять отдельными драйверами |
+| `broadlink` | `python-broadlink` 1.0.6 | SP/MP1/BG1-реле (SP4/SP2/MP1, датчики SP4), RM-пульты через именованные `commands` (hex/base64) | learned-коды/IR-обучение через UI пока нет; MP1 — 4 розетки `s1..s4`; SP1 без чтения состояния — write-only |
+| `tuya` | `tinytuya` 1.22.0 | любые Wi-Fi Tuya по явному маппингу DP в `channels` (`dir`, `type`, `scale`, `invert`); версии 3.1–3.5 | нужен `dev_id` + `local_key`, DP-маппинг пишется вручную; enum/string DPs не поддержаны |
 
-| Бренд/протокол | Библиотека-референс | Особенности |
-|---|---|---|
-| TP-Link Kasa/Tapo | `python-kasa` | локальный TCP 9999, polling ~5 с; новые Tapo/Kasa требуют TP-Link cloud-креды для локальной авторизации и включения Third-Party Compatibility |
-| Xiaomi miIO | `python-miio` | UDP 54321, token из аккаунта |
-| Broadlink | `python-broadlink` | UDP AES, периодический heartbeat (некоторые устройства перезагружаются без облака) |
-| Tuya Wi-Fi local | `tinytuya` / логика localtuya | TCP 6668, версии 3.1–3.5, `local_key`, DP-маппинг под тип устройства — самый сложный |
-| eWeLink/Sonoff | eWeLink API/локальные библиотеки | часть моделей только через облако; локальный протокол у старых |
-| Tasmota/ESPHome | MQTT/HTTP | не проприетарные, подключаются без адаптера |
+Планируемые/будущие направления: eWeLink/Sonoff (локальные модели и/или
+облачный API), более широкие miio-драйверы, Tuya DP discovery/подсказки,
+Broadlink learn, discovery (zeroconf/SSDP) и UI настройки.
 
-Первый адаптер выбираем после того, как пользователь назовёт конкретные
-модели Wi-Fi устройств. Локальный протокол всегда предпочтительнее облака.
+### Примеры конфигурации
 
-## 6. Этапы
+Полный пример — в `config.example.yaml`. Кратко:
 
-1. **Сейчас (готово)**: репозиторий `wifi2mqtt`, документация, Python и venv
-   на MI8.
-2. **База сервиса**: конфиг, MQTT-клиент, HAE announce/state/set/availability,
-   общий worker/poller, логи, тесты на мок-MQTT.
-3. **Первый адаптер**: выбрать протокол по устройствам, поставить библиотеку
-   в venv, реализовать mapping каналов, проверить на реальном устройстве.
-4. **Интеграция в деплой**: процесс в `process-compose`, запуск/останов,
-   логи, health-check (например, heartbeat по MQTT), обновление документации
-   HAE.
-5. **UI/настройка**: позже — страница/секция в HAE или отдельный конфиг для
-   добавления устройств, IP, ключей и discovery (zeroconf/SSDP, если есть).
-6. **Следующие адаптеры** по мере необходимости.
+```yaml
+mqtt:
+  host: 127.0.0.1
+  port: 1883
 
-## 7. Безопасность и чистка
+devices:
+  - id: kasa-plug-1
+    adapter: kasa
+    host: 192.168.1.50
+    # username/password/port — для новых Tapo/Kasa
+  - id: miio-plug-1
+    adapter: miio
+    host: 192.168.1.51
+    token: "0123456789abcdef0123456789abcdef"
+    driver: plug
+  - id: broadlink-plug-1
+    adapter: broadlink
+    host: 192.168.1.52
+  - id: tuya-plug-1
+    adapter: tuya
+    host: 192.168.1.54
+    dev_id: "..."
+    local_key: "..."
+    version: 3.3
+    channels:
+      state: {dp: 1, dir: rw, type: b}
+      power: {dp: 19, dir: r, type: i, scale: 0.1}
+```
+
+## 6. Как добавить новый адаптер
+
+1. Создать `wifi2mqtt/adapters/<name>.py` с классом, наследующим `Adapter`
+   (`connect`, `announce`, `read`, `write`, `close`).
+2. Библиотеку импортировать лениво внутри `connect`, чтобы сервис работал без
+   установленных чужих пакетов.
+3. Блокирующие библиотеки вызывать через `asyncio.to_thread`.
+4. Каналы отдавать через `channel(name, dir, type, label)`; значения состояния —
+   только `bool`/числа; запись принимать словарём `{channel: value}`.
+5. Зарегистрировать адаптер в `wifi2mqtt/adapters/__init__.py` и добавить
+   optional-dependency в `pyproject.toml`.
+6. Добавить хотя бы один unit-тест маппинга/записи.
+
+Эталон логики — интеграции Home Assistant (coordinator + нормализация в
+сущности), но без HA-фреймворка.
+
+## 7. Тесты и проверка
+
+```bash
+python -m unittest discover -s tests -v
+python -m wifi2mqtt --config config.example.yaml --check-config
+```
+
+Покрыты: валидация конфига, MQTT-анонс, цикл connect/poll/set/offline/stop,
+маппинг Kasa features и Tuya DP (scale/invert). Реальные устройства на
+момент написания кода не проверялись — только после появления в сети.
+
+## 8. Безопасность и чистка
 
 - сервис слушает только локальную сеть/loopback MQTT; наружу не публикует;
-- секреты только в `config.yaml` (600) / будущем хранилище, не в логах;
+- секреты только в `config.yaml` (600), не в логах;
 - не коммитим пароли, токены, локальные ключи и `config.yaml`;
 - не вендорим чужие исходники и не добавляем лишние лицензии/зависимости:
   базовые зависимости — `paho-mqtt`, `PyYAML`; протокольная библиотека

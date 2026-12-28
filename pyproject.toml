@@ -1,6 +1,6 @@
 [project]
 name = "wifi2mqtt"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local Wi-Fi device -> HAE MQTT bridge"
 requires-python = ">=3.11"
 dependencies = [
@@ -8,5 +8,20 @@ dependencies = [
   "PyYAML==6.0.5",
 ]
 
+[project.optional-dependencies]
+kasa = ["python-kasa==0.13.0"]
+miio = ["python-miio==0.5.12"]
+broadlink = ["python-broadlink==1.0.6"]
+tuya = ["tinytuya==1.22.0"]
+all = [
+  "python-kasa==0.13.0",
+  "python-miio==0.5.12",
+  "python-broadlink==1.0.6",
+  "tinytuya==1.22.0",
+]
+
+[project.scripts]
+wifi2mqtt = "wifi2mqtt.__main__:main"
+
 [tool.setuptools]
-packages = ["wifi2mqtt"]
+packages = ["wifi2mqtt", "wifi2mqtt.adapters"]
