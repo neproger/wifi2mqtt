@@ -43,6 +43,8 @@ wifi2mqtt/
 зависимостей — в `pyproject.toml` и `config.example.yaml`):
 
 ```bash
+# Debian/Ubuntu: для сборки netifaces (python-miio) нужны заголовки Python
+# sudo apt-get install -y python3-dev
 ./scripts/setup-venv.sh             # создать .venv и поставить -e '.[all]'
 cp config.example.yaml config.yaml  # chmod 600, устройства добавляются из UI HAE или вручную
 .venv/bin/python -m wifi2mqtt --config config.yaml

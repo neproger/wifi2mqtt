@@ -124,7 +124,9 @@ local_key, пароль) идут из UI HAE до wifi2mqtt по loopback MQTT 
   `python-kasa 0.13.0`, `python-miio 0.5.12`, `python-broadlink 1.0.6`,
   `tinytuya 1.22.0`). Отдельные адаптеры можно ставить `pip install -e '.[kasa]'`
   и т.п.; системный Python остаётся чистым. Зависимости и параметры
-  зафиксированы в `pyproject.toml` (в git).
+  зафиксированы в `pyproject.toml` (в git). На Debian/Ubuntu для сборки
+  `netifaces` (зависимость `python-miio`) нужен пакет `python3-dev` —
+  `sudo apt-get install -y python3-dev` (скрипт проверяет наличие `Python.h`).
 - **Запуск**: `.venv/bin/python -m wifi2mqtt --config config.yaml`;
   проверка конфига — `--check-config`. Путь к конфигу нужен для сохранения
   устройств, добавленных через Wi-Fi мост в HAE.
