@@ -1,0 +1,15 @@
+# Example wifi2mqtt configuration. Copy to config.yaml (chmod 600) and edit.
+mqtt:
+  host: 127.0.0.1
+  port: 1883
+  base_topic: hae/devices
+
+# Per-device workers. Protocol-specific fields are documented per adapter.
+devices:
+  - id: example-kasa-plug-1
+    adapter: kasa
+    host: 192.168.1.50
+    poll_interval_s: 5
+    # adapter-specific credentials/options live here (kept out of git):
+    # username: ""
+    # password: ""

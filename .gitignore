@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local runtime/config/secrets
+data/
+*.log
+config.yaml
+.env
+.env.*
+
+# Editor/OS
+.DS_Store
+Thumbs.db
+*.swp

@@ -1,0 +1,12 @@
+[project]
+name = "wifi2mqtt"
+version = "0.1.0"
+description = "Local Wi-Fi device -> HAE MQTT bridge"
+requires-python = ">=3.11"
+dependencies = [
+  "paho-mqtt==2.2.0",
+  "PyYAML==6.0.5",
+]
+
+[tool.setuptools]
+packages = ["wifi2mqtt"]
