@@ -21,8 +21,9 @@ retry/offline, graceful stop) и адаптеры:
 Сервис также публикует координатор `wifi2mqtt` (Wi-Fi мост) и принимает
 команды `scan`/`add`/`remove` через `wifi2mqtt/bridge/request/*` — HAE
 показывает карточку Wi-Fi моста с подключением устройств, сканом и вводом
-ключей без отдельного HTTP API на wifi2mqtt. Python 3.14.4 и отдельный venv
-`~/wifi2mqtt-venv` уже подготовлены на MI8. Реальные устройства ещё не
+ключей без отдельного HTTP API на wifi2mqtt. Python 3.14.4 установлен на
+MI8; окружение проекта — локальная папка `.venv/` (создаётся
+`scripts/setup-venv.sh`, в git не коммитится). Реальные устройства ещё не
 проверялись.
 
 ## Структура
@@ -38,12 +39,19 @@ wifi2mqtt/
 
 ## Запуск
 
+Окружение живёт внутри проекта — `.venv/` (в git не попадает, параметры
+зависимостей — в `pyproject.toml` и `config.example.yaml`):
+
 ```bash
-python -m pip install -e '.[all]'   # или нужный extra: .[kasa] ...
-cp config.example.yaml config.yaml  # chmod 600, заполнить устройства
-python -m wifi2mqtt --config config.yaml
-python -m unittest discover -s tests -v
+./scripts/setup-venv.sh             # создать .venv и поставить -e '.[all]'
+cp config.example.yaml config.yaml  # chmod 600, устройства добавляются из UI HAE или вручную
+.venv/bin/python -m wifi2mqtt --config config.yaml
+.venv/bin/python -m unittest discover -s tests -v
 ```
+
+`deploy/up.sh` HAE автоматически подхватывает соседний `../wifi2mqtt`, если в
+нём есть `.venv` и `config.yaml` (создаёт минимальный конфиг из
+`config.example.yaml`, если файла нет), и добавляет процесс в process-compose.
 
 ## Принципы
 

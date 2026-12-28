@@ -1,5 +1,6 @@
-# Example wifi2mqtt configuration. Copy to config.yaml (chmod 600) and edit.
-# Never commit config.yaml: it contains local keys/tokens/passwords.
+# Minimal wifi2mqtt configuration. Copy to config.yaml (chmod 600) and edit.
+# `deploy/up.sh` HAE creates config.yaml from this file automatically if missing.
+# config.yaml is gitignored: it contains local keys/tokens/passwords.
 log_level: INFO
 
 mqtt:
@@ -10,72 +11,44 @@ mqtt:
   # username: ""
   # password: ""
 
-devices:
-  # --- TP-Link Kasa / Tapo (python-kasa) ---
-  - id: kasa-plug-1
-    adapter: kasa
-    name: Реле освещения
-    host: 192.168.1.50
-    poll_interval_s: 5
-    timeout_s: 10
-    # Kasa usually works without credentials. New Tapo/Kasa may require
-    # TP-Link cloud credentials + "Third-Party Compatibility" in the app:
-    # username: "user@example.com"
-    # password: "secret"
-    # port: 443
-
-  # --- Xiaomi miIO (python-miio) ---
-  # driver: plug | powerstrip | yeelight | philips_bulb | philips_white_bulb
-  - id: miio-plug-1
-    adapter: miio
-    name: Розетка Xiaomi
-    host: 192.168.1.51
-    token: "0123456789abcdef0123456789abcdef"
-    driver: plug
-    poll_interval_s: 10
-    timeout_s: 10
-
-  # --- Broadlink switch or IR/RM remote (python-broadlink) ---
-  - id: broadlink-plug-1
-    adapter: broadlink
-    name: Розетка Broadlink
-    host: 192.168.1.52
-    poll_interval_s: 5
-    timeout_s: 10
-    heartbeat_s: 120
-
-  - id: broadlink-remote-1
-    adapter: broadlink
-    name: ИК-пульт Broadlink
-    host: 192.168.1.53
-    poll_interval_s: 60
-    timeout_s: 10
-    commands:
-      tv_power: "hex:26002600..."     # hex: / b64: / base64 / hex string
-      tv_volume_up: "b64:..."
-
-  # --- Tuya Wi-Fi local (tinytuya) ---
-  # version: 3.1 | 3.3 | 3.4 | 3.5 (depends on device firmware)
-  # dp = Tuya datapoint id from the app/device dump; scale multiplies raw DP
-  # value to HAE units (e.g. 0.1 for power in W reported as tenths).
-  - id: tuya-plug-1
-    adapter: tuya
-    name: Умная розетка Tuya
-    host: 192.168.1.54
-    dev_id: "bf1234567890abcdef1234"
-    local_key: "0123456789abcdef"
-    version: 3.3
-    poll_interval_s: 5
-    timeout_s: 10
-    channels:
-      state:
-        dp: 1
-        dir: rw
-        type: b
-        label: Питание
-      power:
-        dp: 19
-        dir: r
-        type: i
-        scale: 0.1
-        label: Мощность, Вт
+# Devices can be added from the HAE UI ("Wi-Fi мост" → "Подключить устройство")
+# or written here manually as a YAML list. Examples:
+#
+# devices:
+#   - id: kasa-plug-1
+#     adapter: kasa
+#     name: Реле освещения
+#     host: 192.168.1.50
+#     poll_interval_s: 5
+#     timeout_s: 10
+#     # username/password/port — для новых Tapo/Kasa:
+#     # username: "user@example.com"
+#     # password: "secret"
+#
+#   - id: miio-plug-1
+#     adapter: miio
+#     name: Розетка Xiaomi
+#     host: 192.168.1.51
+#     token: "0123456789abcdef0123456789abcdef"
+#     driver: plug                 # plug|powerstrip|yeelight|philips_bulb|philips_white_bulb
+#     poll_interval_s: 10
+#
+#   - id: broadlink-plug-1
+#     adapter: broadlink
+#     name: Розетка Broadlink
+#     host: 192.168.1.52
+#     poll_interval_s: 5
+#     heartbeat_s: 120
+#     # Для RM-пультов: commands: {tv_power: "hex:2600...", tv_up: "b64:..."}
+#
+#   - id: tuya-plug-1
+#     adapter: tuya
+#     name: Умная розетка Tuya
+#     host: 192.168.1.54
+#     dev_id: "bf1234567890abcdef1234"
+#     local_key: "0123456789abcdef"
+#     version: 3.3                 # 3.1|3.3|3.4|3.5
+#     channels:
+#       state: {dp: 1, dir: rw, type: b, label: Питание}
+#       power: {dp: 19, dir: r, type: i, scale: 0.1, label: Мощность, Вт}
+devices: []

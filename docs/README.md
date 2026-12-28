@@ -118,18 +118,19 @@ local_key, пароль) идут из UI HAE до wifi2mqtt по loopback MQTT 
 ## 4. Сервис и рантайм
 
 - **Python**: глобально на MI8 установлен `Python 3.14.4`, `pip 25.1.1`.
-- **Отдельный venv**: `~/wifi2mqtt-venv` на MI8 (создан; базово стоят
-  `paho-mqtt 2.2.0`, `PyYAML 6.0.5`). Протокольные библиотеки ставятся в этот
-  venv по мере добавления адаптеров:
-  - `pip install -e '.[kasa]'` / `.[miio]` / `.[broadlink]` / `.[tuya]` / `.[all]`
-    (или вручную `python-kasa==0.13.0`, `python-miio==0.5.12`,
-    `python-broadlink==1.0.6`, `tinytuya==1.22.0`);
-  - системный Python остаётся чистым.
-- **Запуск**: `~/wifi2mqtt-venv/bin/python -m wifi2mqtt --config config.yaml`;
+- **venv внутри проекта**: `.venv/` в папке `wifi2mqtt` (не коммитится,
+  `.gitignore`); создаётся/обновляется `./scripts/setup-venv.sh`, который
+  ставит проект с extras `.[all]` (`paho-mqtt 2.2.0`, `PyYAML 6.0.5`,
+  `python-kasa 0.13.0`, `python-miio 0.5.12`, `python-broadlink 1.0.6`,
+  `tinytuya 1.22.0`). Отдельные адаптеры можно ставить `pip install -e '.[kasa]'`
+  и т.п.; системный Python остаётся чистым. Зависимости и параметры
+  зафиксированы в `pyproject.toml` (в git).
+- **Запуск**: `.venv/bin/python -m wifi2mqtt --config config.yaml`;
   проверка конфига — `--check-config`. Путь к конфигу нужен для сохранения
   устройств, добавленных через Wi-Fi мост в HAE.
 - **Конфиг**: `config.yaml` рядом с сервисом (chmod 600, в `.gitignore`),
-  пример — `config.example.yaml`.
+  минимальный шаблон с `devices: []` и примерами в комментариях —
+  `config.example.yaml`.
 - **Жизненный цикл**:
   - MQTT-клиент paho с переподключением (1…30 с), QoS 1, retained announce/
     state/online;
@@ -143,10 +144,12 @@ local_key, пароль) идут из UI HAE до wifi2mqtt по loopback MQTT 
   - после команды состояние перечитывается сразу, не ждём poll;
   - корректное завершение по SIGTERM/SIGINT: `offline` и disconnect;
   - логи в stdout без паролей/токенов.
-- **Развёртывание**: позже добавим отдельный процесс `wifi2mqtt` в
-  `deploy/process-compose.yaml` HAE (запуск через
-  `~/wifi2mqtt-venv/bin/python -m wifi2mqtt --config ...`, лог в
-  `data/wifi2mqtt.log`). Сейчас сервис на MI8 не запускается.
+- **Развёртывание**: процесс `wifi2mqtt` добавлен в `deploy/process-compose.yaml`
+  HAE: соседняя папка `../wifi2mqtt`, запуск
+  `.venv/bin/python -m wifi2mqtt --config config.yaml` (через `WIFI2MQTT_CMD`),
+  лог в `data/wifi2mqtt.log` (источник «Wi-Fi мост» в разделе «Логи»).
+  `deploy/up.sh` сам создаёт `config.yaml` из `config.example.yaml` (chmod 600),
+  если его нет, и отключает процесс, если отсутствует `.venv` или конфиг.
 
 ## 5. Адаптеры
 
@@ -213,8 +216,8 @@ devices:
 ## 7. Тесты и проверка
 
 ```bash
-python -m unittest discover -s tests -v
-python -m wifi2mqtt --config config.example.yaml --check-config
+.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -m wifi2mqtt --config config.example.yaml --check-config
 ```
 
 Покрыты: валидация конфига, MQTT-анонс, цикл connect/poll/set/offline/stop,
