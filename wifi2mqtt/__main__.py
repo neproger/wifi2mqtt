@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        asyncio.run(Wifi2Mqtt(cfg).run())
+        asyncio.run(Wifi2Mqtt(cfg, config_path=args.config).run())
     except KeyboardInterrupt:
         return 0
     return 0

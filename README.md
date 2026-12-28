@@ -18,7 +18,10 @@ retry/offline, graceful stop) и адаптеры:
 - `broadlink` (SP/MP1/BG1-реле и RM-пульты с командами, `python-broadlink`);
 - `tuya` (Tuya local по маппингу DP, `tinytuya`).
 
-HAE-контракт по MQTT изменений не потребовал. Python 3.14.4 и отдельный venv
+Сервис также публикует координатор `wifi2mqtt` (Wi-Fi мост) и принимает
+команды `scan`/`add`/`remove` через `wifi2mqtt/bridge/request/*` — HAE
+показывает карточку Wi-Fi моста с подключением устройств, сканом и вводом
+ключей без отдельного HTTP API на wifi2mqtt. Python 3.14.4 и отдельный venv
 `~/wifi2mqtt-venv` уже подготовлены на MI8. Реальные устройства ещё не
 проверялись.
 

@@ -1,19 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
+import tempfile
 import types
 import unittest
 from typing import Any
+from unittest.mock import patch
 
-from wifi2mqtt.adapters.base import Adapter, AdapterError
+from wifi2mqtt.adapters.base import Adapter, AdapterError, announce_info
 from wifi2mqtt.adapters.broadlink import BroadlinkAdapter, _decode_code
 from wifi2mqtt.adapters.kasa import KasaAdapter
 from wifi2mqtt.adapters.miio import MiioAdapter
 from wifi2mqtt.adapters.tuya import TuyaAdapter
-from wifi2mqtt.config import ConfigError, parse_config
-from wifi2mqtt.mqtt import build_announce
-from wifi2mqtt.service import DeviceRunner
+from wifi2mqtt.config import ConfigError, load_config, parse_config, save_config
+from wifi2mqtt.mqtt import BRIDGE_ID, build_announce
+from wifi2mqtt.service import DeviceRunner, Wifi2Mqtt
 
 
 class FakeBridge:
@@ -50,11 +53,11 @@ class FakeAdapter(Adapter):
         self.connected = True
 
     def announce(self) -> dict[str, Any]:
-        return {
-            "name": self.cfg["name"],
-            "kind": "switch",
-            "channels": [{"name": "state", "dir": "rw", "type": "b", "label": "Power"}],
-        }
+        return announce_info(
+            self.cfg,
+            kind="switch",
+            channels=[{"name": "state", "dir": "rw", "type": "b", "label": "Power"}],
+        )
 
     async def read(self) -> dict[str, Any]:
         return {"state": self.value}
@@ -117,13 +120,39 @@ class AnnounceTests(unittest.TestCase):
                 "name": "Relay",
                 "kind": "switch",
                 "channels": [{"name": "state", "dir": "rw", "type": "b"}],
+                "meta": {"bridge": "wifi2mqtt"},
             },
         )
         self.assertEqual(payload["source"], "mqtt")
         self.assertEqual(payload["state_topic"], "hae/devices/kasa-1/state")
         self.assertEqual(payload["set_topic"], "hae/devices/kasa-1/set")
         self.assertEqual(payload["availability_topic"], "hae/devices/kasa-1/online")
+        self.assertEqual(payload["meta"], {"bridge": "wifi2mqtt"})
         self.assertFalse(payload["raw"])
+
+    def test_save_config_roundtrip_owner_only(self) -> None:
+        cfg = parse_config(
+            {
+                "mqtt": {"host": "127.0.0.1", "base_topic": "hae/devices"},
+                "devices": [
+                    {
+                        "id": "tuya-1",
+                        "adapter": "tuya",
+                        "host": "10.0.0.9",
+                        "dev_id": "d",
+                        "local_key": "secret",
+                        "channels": {"state": {"dp": 1, "dir": "rw", "type": "b"}},
+                    }
+                ],
+            }
+        )
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "config.yaml")
+            save_config(path, cfg)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            loaded = load_config(path)
+            self.assertEqual(loaded.devices[0]["local_key"], "secret")
+            self.assertEqual(loaded.devices[0]["channels"]["state"]["dp"], 1)
 
 
 class RunnerTests(unittest.IsolatedAsyncioTestCase):
@@ -323,6 +352,96 @@ class KasaTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adapter._dev.features["brightness"].set_values, [75])
         with self.assertRaises(AdapterError):
             await adapter.write({"current_power": 1})
+
+
+class FakeMqttBridge:
+    def __init__(self) -> None:
+        self.announces: dict[str, Any] = {}
+        self.states: dict[str, Any] = {}
+        self.online_state: dict[str, bool] = {}
+        self.published: list[tuple[str, dict[str, Any]]] = []
+        self.cleared: list[str] = []
+
+    def announce(self, device_id: str, info: dict[str, Any]) -> None:
+        self.announces[device_id] = info
+
+    def state(self, device_id: str, values: dict[str, Any]) -> None:
+        self.states[device_id] = values
+
+    def online(self, device_id: str, online: bool) -> None:
+        self.online_state[device_id] = online
+
+    def publish_raw(self, topic: str, payload: dict[str, Any]) -> None:
+        self.published.append((topic, payload))
+
+    def clear_device(self, device_id: str) -> None:
+        self.cleared.append(device_id)
+
+    async def stop(self) -> None:
+        pass
+
+
+class BridgeControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_add_remove_scan_bridge_protocol(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "config.yaml")
+            cfg = parse_config({"devices": []})
+            save_config(path, cfg)
+            svc = Wifi2Mqtt(cfg, config_path=path)
+            svc.loop = asyncio.get_running_loop()
+            bridge = FakeMqttBridge()
+            svc.bridge = bridge
+            self.assertEqual(svc._bridge_announce()["meta"]["bridge"], "wifi2mqtt")
+
+            with patch("wifi2mqtt.service.create_adapter", side_effect=lambda c: FakeAdapter(c)):
+                await svc._handle_bridge_request(
+                    "add",
+                    {
+                        "id": "req-1",
+                        "device": {
+                            "id": "test-plug-1",
+                            "adapter": "kasa",
+                            "name": "Plug",
+                            "host": "10.0.0.5",
+                        },
+                    },
+                )
+            self.assertEqual(bridge.published[-1][0], "wifi2mqtt/bridge/response/add")
+            self.assertEqual(bridge.published[-1][1]["status"], "ok")
+            self.assertEqual(bridge.published[-1][1]["id"], "req-1")
+            self.assertIn("test-plug-1", svc.tasks)
+            self.assertEqual(bridge.states[BRIDGE_ID]["devices"], 1)
+            reloaded = load_config(path)
+            self.assertEqual(reloaded.devices[0]["id"], "test-plug-1")
+            for _ in range(50):
+                if "test-plug-1" in bridge.announces:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(bridge.announces["test-plug-1"]["meta"]["bridge"], "wifi2mqtt")
+
+            await svc._handle_bridge_request(
+                "remove", {"id": "req-2", "device_id": "test-plug-1"}
+            )
+            self.assertEqual(bridge.published[-1][0], "wifi2mqtt/bridge/response/remove")
+            self.assertEqual(bridge.published[-1][1]["status"], "ok")
+            self.assertEqual(bridge.cleared, ["test-plug-1"])
+            self.assertEqual(load_config(path).devices, [])
+            self.assertNotIn("test-plug-1", svc.tasks)
+
+            async def fake_scan(timeout: float) -> list[dict[str, Any]]:
+                return [{"adapter": "kasa", "host": "10.0.0.5"}]
+
+            with patch("wifi2mqtt.service.scan_network", side_effect=fake_scan):
+                await svc._handle_bridge_request("scan", {"id": "req-3", "timeout": 2})
+            self.assertEqual(bridge.published[-1][0], "wifi2mqtt/bridge/response/scan")
+            self.assertEqual(bridge.published[-1][1]["devices"][0]["host"], "10.0.0.5")
+
+            await svc._handle_bridge_request(
+                "add",
+                {"id": "req-4", "device": {"id": BRIDGE_ID, "adapter": "kasa", "host": "x"}},
+            )
+            self.assertEqual(bridge.published[-1][1]["status"], "error")
+            await svc.stop()
 
 
 class MiioTests(unittest.IsolatedAsyncioTestCase):

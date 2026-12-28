@@ -7,10 +7,12 @@ import logging
 import signal
 from typing import Any
 
+from . import __version__
 from .adapters import create_adapter
 from .adapters.base import Adapter
-from .config import AppConfig
-from .mqtt import MqttBridge
+from .config import AppConfig, ConfigError, parse_config, save_config
+from .mqtt import BRIDGE_ID, BRIDGE_TOPIC, MqttBridge
+from .scan import scan_network
 
 log = logging.getLogger("wifi2mqtt")
 
@@ -123,14 +125,59 @@ class DeviceRunner:
 
 
 class Wifi2Mqtt:
-    """Owns MQTT bridge and all per-device worker tasks."""
+    """Owns MQTT bridge, Wi-Fi coordinator device and dynamic device workers."""
 
-    def __init__(self, cfg: AppConfig) -> None:
+    def __init__(self, cfg: AppConfig, config_path: str | None = None) -> None:
         self.cfg = cfg
+        self.config_path = config_path
         self.loop: asyncio.AbstractEventLoop | None = None
-        self.bridge: MqttBridge | None = None
+        self.bridge: Any = None
         self.runners: dict[str, DeviceRunner] = {}
-        self.tasks: list[asyncio.Task[None]] = []
+        self.tasks: dict[str, asyncio.Task[None]] = {}
+        self._bridge_tasks: set[asyncio.Task[None]] = set()
+
+    def _bridge_announce(self) -> dict[str, Any]:
+        return {
+            "name": "Wi-Fi мост",
+            "kind": "coordinator",
+            "vendor": "HAE",
+            "model": f"wifi2mqtt {__version__}",
+            "description": "Локальный мост Wi-Fi устройств (wifi2mqtt)",
+            "channels": [],
+            "meta": {"bridge": "wifi2mqtt", "version": __version__},
+        }
+
+    def _publish_bridge_state(self) -> None:
+        if self.bridge is None:
+            return
+        self.bridge.state(
+            BRIDGE_ID,
+            {
+                "bridge_type": "wifi2mqtt",
+                "version": __version__,
+                "devices": len(self.cfg.devices),
+            },
+        )
+
+    def _spawn_device(
+        self, dev_cfg: dict[str, Any], adapter: Adapter | None = None
+    ) -> None:
+        dev_id = str(dev_cfg["id"])
+        if adapter is None:
+            adapter = create_adapter(dev_cfg)
+        logger = logging.getLogger(f"wifi2mqtt.{dev_id}")
+        runner = DeviceRunner(dev_cfg, adapter, self.bridge, logger)
+        self.runners[dev_id] = runner
+        self.tasks[dev_id] = asyncio.create_task(
+            runner.run(), name=f"dev-{dev_id}"
+        )
+
+    async def _cancel_device(self, dev_id: str) -> None:
+        self.runners.pop(dev_id, None)
+        task = self.tasks.pop(dev_id, None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     def handle_command(self, device_id: str, values: dict[str, Any]) -> None:
         runner = self.runners.get(device_id)
@@ -139,33 +186,137 @@ class Wifi2Mqtt:
             return
         runner.submit(values)
 
+    def handle_bridge_request(self, action: str, payload: dict[str, Any]) -> None:
+        task = asyncio.create_task(self._handle_bridge_request(action, payload))
+        self._bridge_tasks.add(task)
+        task.add_done_callback(self._bridge_tasks.discard)
+
+    def _bridge_response(
+        self, action: str, request_id: Any, data: dict[str, Any]
+    ) -> None:
+        if self.bridge is None:
+            return
+        body = dict(data)
+        if request_id is not None:
+            body["id"] = request_id
+        self.bridge.publish_raw(f"{BRIDGE_TOPIC}/bridge/response/{action}", body)
+
+    async def _handle_bridge_request(
+        self, action: str, payload: dict[str, Any]
+    ) -> None:
+        request_id = payload.get("id")
+        try:
+            if action == "scan":
+                timeout = float(payload.get("timeout") or 3)
+                devices = await scan_network(timeout)
+                self._bridge_response(
+                    action, request_id, {"status": "ok", "devices": devices}
+                )
+            elif action == "add":
+                device = payload.get("device")
+                if not isinstance(device, dict):
+                    raise ConfigError("device must be an object")
+                dev_id = await self._add_device(device)
+                self._bridge_response(
+                    action, request_id, {"status": "ok", "device_id": dev_id}
+                )
+            elif action == "remove":
+                device_id = payload.get("device_id")
+                if not isinstance(device_id, str) or not device_id:
+                    raise ConfigError("device_id is required")
+                removed = await self._remove_device(device_id)
+                self._bridge_response(
+                    action,
+                    request_id,
+                    {"status": "ok", "device_id": device_id, "removed": removed},
+                )
+            else:
+                raise ConfigError(f"unknown bridge action '{action}'")
+        except Exception as exc:
+            log.warning("bridge request %s failed: %s", action, exc)
+            self._bridge_response(
+                action, request_id, {"status": "error", "error": str(exc)}
+            )
+
+    async def _add_device(self, device: dict[str, Any]) -> str:
+        parsed = parse_config({"devices": [device]})
+        dev_cfg = parsed.devices[0]
+        dev_id = str(dev_cfg["id"])
+        if dev_id == BRIDGE_ID:
+            raise ConfigError(f"id '{BRIDGE_ID}' is reserved for the bridge")
+        adapter = create_adapter(dev_cfg)
+        new_devices = [
+            d for d in self.cfg.devices if str(d.get("id")) != dev_id
+        ] + [dev_cfg]
+        old_devices = self.cfg.devices
+        self.cfg.devices = new_devices
+        try:
+            if self.config_path:
+                save_config(self.config_path, self.cfg)
+        except Exception:
+            self.cfg.devices = old_devices
+            raise
+        if dev_id in self.tasks:
+            await self._cancel_device(dev_id)
+        self._spawn_device(dev_cfg, adapter)
+        self._publish_bridge_state()
+        log.info("device %s added", dev_id)
+        return dev_id
+
+    async def _remove_device(self, device_id: str) -> bool:
+        if device_id == BRIDGE_ID:
+            raise ConfigError(f"id '{BRIDGE_ID}' is reserved for the bridge")
+        existed = any(str(d.get("id")) == device_id for d in self.cfg.devices)
+        new_devices = [
+            d for d in self.cfg.devices if str(d.get("id")) != device_id
+        ]
+        old_devices = self.cfg.devices
+        self.cfg.devices = new_devices
+        try:
+            if self.config_path:
+                save_config(self.config_path, self.cfg)
+        except Exception:
+            self.cfg.devices = old_devices
+            raise
+        await self._cancel_device(device_id)
+        if self.bridge is not None:
+            self.bridge.clear_device(device_id)
+        self._publish_bridge_state()
+        if existed:
+            log.info("device %s removed", device_id)
+        return existed
+
     async def start(self) -> None:
         self.loop = asyncio.get_running_loop()
         self.bridge = MqttBridge(
-            self.cfg.mqtt, self.loop, self.handle_command
+            self.cfg.mqtt,
+            self.loop,
+            self.handle_command,
+            self.handle_bridge_request,
         )
         await self.bridge.start()
+        self.bridge.announce(BRIDGE_ID, self._bridge_announce())
+        self._publish_bridge_state()
+        self.bridge.online(BRIDGE_ID, True)
         for dev_cfg in self.cfg.devices:
             dev_id = str(dev_cfg["id"])
             try:
-                adapter = create_adapter(dev_cfg)
+                self._spawn_device(dev_cfg)
             except Exception as exc:
                 log.error("device %s: %s", dev_id, exc)
-                continue
-            logger = logging.getLogger(f"wifi2mqtt.{dev_id}")
-            runner = DeviceRunner(dev_cfg, adapter, self.bridge, logger)
-            self.runners[dev_id] = runner
-            self.tasks.append(asyncio.create_task(runner.run(), name=f"dev-{dev_id}"))
 
     async def stop(self) -> None:
-        for task in self.tasks:
+        for task in list(self._bridge_tasks):
             task.cancel()
-        if self.tasks:
-            await asyncio.gather(*self.tasks, return_exceptions=True)
-        self.tasks.clear()
-        if self.bridge is not None:
-            for dev_id in self.runners:
+        if self._bridge_tasks:
+            await asyncio.gather(*self._bridge_tasks, return_exceptions=True)
+        self._bridge_tasks.clear()
+        for dev_id in list(self.tasks):
+            if self.bridge is not None:
                 self.bridge.online(dev_id, False)
+            await self._cancel_device(dev_id)
+        if self.bridge is not None:
+            self.bridge.online(BRIDGE_ID, False)
             await self.bridge.stop()
 
     async def run(self) -> None:

@@ -13,6 +13,9 @@ from .config import MqttConfig
 
 log = logging.getLogger("wifi2mqtt.mqtt")
 
+BRIDGE_ID = "wifi2mqtt"
+BRIDGE_TOPIC = "wifi2mqtt"
+
 
 def build_announce(
     device_id: str, base_topic: str, info: dict[str, Any]
@@ -47,14 +50,17 @@ class MqttBridge:
         cfg: MqttConfig,
         loop: asyncio.AbstractEventLoop,
         on_command: Callable[[str, dict[str, Any]], None],
+        on_bridge_request: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.cfg = cfg
         self.loop = loop
         self.on_command = on_command
+        self.on_bridge_request = on_bridge_request
         self._connected = False
         self._announces: dict[str, dict[str, Any]] = {}
         self._states: dict[str, dict[str, Any]] = {}
         self._online: dict[str, bool] = {}
+        self._cleared: set[str] = set()
         self._client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
             client_id=cfg.client_id,
@@ -88,6 +94,7 @@ class MqttBridge:
             log.warning("publish %s failed: %s", topic, exc)
 
     def announce(self, device_id: str, info: dict[str, Any]) -> None:
+        self._cleared.discard(device_id)
         payload = build_announce(device_id, self.cfg.base_topic, info)
         self._announces[device_id] = payload
         self._publish(
@@ -96,7 +103,24 @@ class MqttBridge:
             retain=True,
         )
 
+    def publish_raw(self, topic: str, payload: dict[str, Any]) -> None:
+        self._publish(
+            topic,
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+        )
+
+    def clear_device(self, device_id: str) -> None:
+        """Delete retained announce/state/online after a device is removed."""
+        self._announces.pop(device_id, None)
+        self._states.pop(device_id, None)
+        self._online.pop(device_id, None)
+        self._cleared.add(device_id)
+        base = f"{self.cfg.base_topic}/{device_id}"
+        for suffix in ("announce", "state", "online"):
+            self._publish(f"{base}/{suffix}", "", retain=True)
+
     def state(self, device_id: str, values: dict[str, Any]) -> None:
+        self._cleared.discard(device_id)
         self._states[device_id] = values
         self._publish(
             f"{self.cfg.base_topic}/{device_id}/state",
@@ -105,6 +129,7 @@ class MqttBridge:
         )
 
     def online(self, device_id: str, online: bool) -> None:
+        self._cleared.discard(device_id)
         if self._online.get(device_id) == online and self._connected:
             return
         self._online[device_id] = online
@@ -115,6 +140,10 @@ class MqttBridge:
         )
 
     def _publish_cached(self) -> None:
+        for dev_id in self._cleared:
+            base = f"{self.cfg.base_topic}/{dev_id}"
+            for suffix in ("announce", "state", "online"):
+                self._publish(f"{base}/{suffix}", "", retain=True)
         for dev_id, payload in self._announces.items():
             self._publish(
                 f"{self.cfg.base_topic}/{dev_id}/announce",
@@ -141,6 +170,7 @@ class MqttBridge:
         self._connected = True
         log.info("MQTT connected to %s:%s", self.cfg.host, self.cfg.port)
         client.subscribe(f"{self.cfg.base_topic}/+/set", qos=1)
+        client.subscribe(f"{BRIDGE_TOPIC}/bridge/request/+", qos=1)
         self._publish_cached()
 
     def _on_disconnect(self, client, userdata, disconnect_flags, reason_code, properties) -> None:
@@ -149,6 +179,17 @@ class MqttBridge:
             log.warning("MQTT disconnected: %s", reason_code)
 
     def _on_message(self, client, userdata, msg) -> None:
+        req_prefix = f"{BRIDGE_TOPIC}/bridge/request/"
+        if msg.topic.startswith(req_prefix):
+            action = msg.topic[len(req_prefix) :]
+            if not action or "/" in action or self.on_bridge_request is None:
+                return
+            payload = self._decode_payload(msg.topic, msg.payload)
+            if payload is None:
+                return
+            self.loop.call_soon_threadsafe(self.on_bridge_request, action, payload)
+            return
+
         prefix = f"{self.cfg.base_topic}/"
         suffix = "/set"
         if not (msg.topic.startswith(prefix) and msg.topic.endswith(suffix)):
@@ -156,13 +197,22 @@ class MqttBridge:
         device_id = msg.topic[len(prefix) : -len(suffix)]
         if not device_id or "/" in device_id:
             return
-        raw = msg.payload.decode("utf-8", errors="replace").strip()
+        payload = self._decode_payload(msg.topic, msg.payload)
+        if payload is None or not payload:
+            if payload == {}:
+                log.warning("ignored empty set payload on %s", msg.topic)
+            return
+        self.loop.call_soon_threadsafe(self.on_command, device_id, payload)
+
+    @staticmethod
+    def _decode_payload(topic: str, raw_bytes: bytes) -> dict[str, Any] | None:
+        raw = raw_bytes.decode("utf-8", errors="replace").strip()
         try:
             payload = json.loads(raw) if raw else {}
         except json.JSONDecodeError:
-            log.warning("bad set payload on %s: %r", msg.topic, raw[:120])
-            return
-        if not isinstance(payload, dict) or not payload:
-            log.warning("ignored non-object/empty set payload on %s", msg.topic)
-            return
-        self.loop.call_soon_threadsafe(self.on_command, device_id, payload)
+            log.warning("bad JSON payload on %s: %r", topic, raw[:120])
+            return None
+        if not isinstance(payload, dict):
+            log.warning("ignored non-object payload on %s", topic)
+            return None
+        return payload

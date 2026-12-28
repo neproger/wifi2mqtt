@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+import os
 import re
 from typing import Any
 
@@ -109,3 +110,27 @@ def load_config(path: str) -> AppConfig:
         except yaml.YAMLError as exc:
             raise ConfigError(f"invalid YAML: {exc}") from exc
     return parse_config(raw)
+
+
+def save_config(path: str, cfg: AppConfig) -> None:
+    """Persist config atomically with owner-only permissions (secrets inside)."""
+    data = {
+        "log_level": cfg.log_level,
+        "mqtt": asdict(cfg.mqtt),
+        "devices": cfg.devices,
+    }
+    tmp = f"{path}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            yaml.safe_dump(data, fh, sort_keys=False, allow_unicode=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass

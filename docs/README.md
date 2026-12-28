@@ -82,7 +82,38 @@ MQTT-брокер HAE слушает `127.0.0.1:1883`. Сервис работа
 
 Сервис кэширует announce/state/online и переопубликовывает их после
 переподключения к MQTT. При недоступности устройства публикуется `offline`,
-при восстановлении — `online` и актуальное состояние.
+при восстановлении — `online` и актуальное состояние. Managed-устройства
+получают `meta: {"bridge": "wifi2mqtt"}`, чтобы HAE знал, что удаление нужно
+отправить в wifi2mqtt.
+
+### 3.1. Wi-Fi мост и управление по MQTT
+
+Сервис дополнительно публикует координатор-устройство **`wifi2mqtt`**:
+
+- `hae/devices/wifi2mqtt/announce` — `kind: "coordinator"`,
+  `meta: {"bridge": "wifi2mqtt", "version": "..."}`, без каналов;
+- `hae/devices/wifi2mqtt/state` — `{"bridge_type":"wifi2mqtt","version":"...","devices":N}`;
+- `hae/devices/wifi2mqtt/online` — `online` / `offline`.
+
+Оркестрация (скан, добавление, удаление) идёт **только через MQTT**, без HTTP
+на стороне wifi2mqtt:
+
+- запрос: `wifi2mqtt/bridge/request/<action>` (JSON с полем `id`);
+- ответ: `wifi2mqtt/bridge/response/<action>` (`{"id": ..., "status": "ok"|"error", ...}`);
+- действия:
+  - `scan` `{timeout?}` → `{"status":"ok","devices":[{adapter,host,name,vendor,model,needs?,dev_id?,protocol_version?}]}`
+    (Kasa/Tapo discovery, Broadlink discovery, Tuya UDP scan; miIO добавляется вручную с token);
+  - `add` `{"device":{...}}` → валидирует конфиг устройства, сохраняет его в
+    `config.yaml` (атомарно, chmod 600), запускает воркер, отвечает
+    `{"status":"ok","device_id":"..."}`; тот же `id` заменяет устройство;
+  - `remove` `{"device_id":"..."}` → отменяет воркер, убирает из конфига,
+    очищает retained announce/state/online.
+
+HAE публикует запросы по этим топикам через свои REST-ручки
+`/api/wifi/scan` и `/api/wifi/add` и коррелирует ответ по `id`; на карточке
+Wi-Fi моста в UI есть кнопка «Подключить устройство». Секреты (token,
+local_key, пароль) идут из UI HAE до wifi2mqtt по loopback MQTT и не
+сохраняются в HAE.
 
 ## 4. Сервис и рантайм
 
@@ -95,7 +126,8 @@ MQTT-брокер HAE слушает `127.0.0.1:1883`. Сервис работа
     `python-broadlink==1.0.6`, `tinytuya==1.22.0`);
   - системный Python остаётся чистым.
 - **Запуск**: `~/wifi2mqtt-venv/bin/python -m wifi2mqtt --config config.yaml`;
-  проверка конфига — `--check-config`.
+  проверка конфига — `--check-config`. Путь к конфигу нужен для сохранения
+  устройств, добавленных через Wi-Fi мост в HAE.
 - **Конфиг**: `config.yaml` рядом с сервисом (chmod 600, в `.gitignore`),
   пример — `config.example.yaml`.
 - **Жизненный цикл**:

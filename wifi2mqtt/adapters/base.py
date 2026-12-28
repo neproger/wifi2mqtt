@@ -23,6 +23,9 @@ def announce_info(
     description: str = "",
     raw: bool = False,
 ) -> dict[str, Any]:
+    meta = {"bridge": "wifi2mqtt"}
+    if isinstance(cfg.get("meta"), dict):
+        meta.update(cfg["meta"])
     return {
         "name": str(cfg.get("name") or cfg["id"]),
         "kind": str(cfg.get("kind") or kind),
@@ -31,6 +34,7 @@ def announce_info(
         "description": str(cfg.get("description") or description),
         "channels": channels,
         "raw": raw,
+        "meta": meta,
     }
 
 
